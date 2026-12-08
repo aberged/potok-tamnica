@@ -1,5 +1,7 @@
 # potok tamnica
 
+<p align="center"><img src="logo/logo.svg" alt="Tamnica" width="560"></p>
+
 Tamnica za družinu: kooperativna akciona igra na **uživo sobi** Potok aplikacije. Članovi grupe koji su tu zajedno silaze sprat po sprat, a junak pamti nivo, opremu i zlato i kad se igra zatvori. Napravljena je po šablonu [potok-vite](https://github.com/aberged/potok-vite/tree/align-alt-descriptions): Vite, TypeScript, Tailwind, daisyUI sa prefiksom `d-` i lit-html. Sve je nacrtano kodom na canvasu, bez slika.
 
 - **Logor** je početna mapa. Tu se vide svi koji su tu, a kod **kovača** se za zlato kupuju napici i pojačava oprema. Kad svi živi stanu na **portal**, odbrojavanje traje tri sekunde i družina silazi zajedno.
@@ -97,6 +99,7 @@ U dev režimu jezik se bira sa `?lang=en` ili `?lang=sr-Cyrl`.
 | `src/*.test.ts` | vitest testovi; `net.test.ts` igra sobu sa više strana u jednom procesu |
 | [src/dev-tools.ts](src/dev-tools.ts), [src/dev-theme.css](src/dev-theme.css) | samo za dev: jezik, bot, `window.tamnicaDebug()` i `window.tamnicaDev` |
 | [src/potok.ts](src/potok.ts), [src/potok-dev.ts](src/potok-dev.ts), [vite.config.ts](vite.config.ts) | iz šablona (potok-vite ddf572f), bez izmena |
+| [logo/](logo/) | logo: ikona za sliku grupe i natpis latinicom i ćirilicom, u SVG-u i PNG-u; nije deo build-a |
 
 ## Licenca
 
