@@ -66,7 +66,8 @@ import type {
 // Dev stand-in for potok-ide's assets/js/potok_app_sdk.js: the same SDK
 // (`window.potok`) and legacy shim (`#group-panel-description`.potok), with a
 // local server in place of the page that replies like GroupLive.Show.AppApi.
-// Values are kept in localStorage so they survive a reload.
+// Values are kept in localStorage so they survive a reload. The app's tabs
+// share them, and their writes take turns: see "Writes across tabs" below.
 //
 // `?app=<id>` in the URL runs the app as the alternative description <id>
 // (what `<meta name="potok-app">` tells the SDK); without it, as the default
@@ -119,6 +120,8 @@ import type {
 // in the page: see "Processes of the app's collections" below.
 
 const VALUES_STORAGE_KEY = 'potok-dev:values';
+// The highest value id given so far.
+const LAST_VALUE_ID_KEY = 'potok-dev:last-value-id';
 const SUBGROUPS_STORAGE_KEY = 'potok-dev:subgroups';
 const CHILDREN_STORAGE_KEY = 'potok-dev:children';
 const GROUP_STORAGE_KEY = 'potok-dev:group';
@@ -168,23 +171,56 @@ const ownDescriptionId = Number.isInteger(appParam) && appParam > 0 ? appParam :
 
 const ownValue = (value: { description_id: number | null }) => value.description_id === ownDescriptionId;
 
-// The app's personal memory, per viewer and app, under `potok-dev:personal`:
-// `{"<viewer>:<app>": {"<key>": {value, updated_at}}}`. In potok only that
-// person reads it (a guest's stays in the browser), with the same limits.
-const PERSONAL_STORAGE_KEY = 'potok-dev:personal';
+// The app's personal memory, per viewer and app: each key in an entry of its
+// own, `potok-dev:personal:<viewer>:<app>:<key>` holding `{value, updated_at}`,
+// so a tab writes only the key it changes and never over another tab's. In
+// potok only that person reads it (a guest's stays in the browser), with the
+// same limits.
+const PERSONAL_PREFIX = 'potok-dev:personal:';
+// Where every viewer's memory used to be, in one entry the tabs wrote over.
+const OLD_PERSONAL_KEY = 'potok-dev:personal';
 const PERSONAL_MAX_KEYS = 100;
 const PERSONAL_MAX_BYTES = 16384;
 const PERSONAL_KEY = /^[A-Za-z0-9_.:-]{1,64}$/;
 
-type PersonalStore = Record<string, Record<string, { value: unknown; updated_at: string }>>;
+type PersonalItem = { value: unknown; updated_at: string };
 
-function loadPersonal(): PersonalStore {
-  try {
-    const stored: unknown = JSON.parse(localStorage.getItem(PERSONAL_STORAGE_KEY) || '{}');
-    return stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as PersonalStore) : {};
-  } catch {
-    return {};
+// The names of the entries under `prefix`, without it.
+function storedNames(prefix: string): string[] {
+  const names: string[] = [];
+  for (let index = 0; index < localStorage.length; index++) {
+    const entry = localStorage.key(index);
+    if (entry?.startsWith(prefix)) names.push(entry.slice(prefix.length));
   }
+  return names;
+}
+
+function readPersonal(entry: string): PersonalItem | null {
+  try {
+    const item: unknown = JSON.parse(localStorage.getItem(entry) || 'null');
+    return item && typeof item === 'object' && 'updated_at' in item ? (item as PersonalItem) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Gives each key of the old single entry an entry of its own.
+function splitOldPersonal() {
+  const old = localStorage.getItem(OLD_PERSONAL_KEY);
+  if (old === null) return;
+
+  try {
+    const store: unknown = JSON.parse(old);
+    Object.entries(store && typeof store === 'object' ? store : {}).forEach(([owner, items]) => {
+      Object.entries(items && typeof items === 'object' ? items : {}).forEach(([key, item]) => {
+        const entry = `${PERSONAL_PREFIX}${owner}:${key}`;
+        if (localStorage.getItem(entry) === null) localStorage.setItem(entry, JSON.stringify(item));
+      });
+    });
+  } catch {
+    // Nothing that could be read: nothing to keep.
+  }
+  localStorage.removeItem(OLD_PERSONAL_KEY);
 }
 
 // listener -> whether it gets the values of every app in the group.
@@ -489,12 +525,149 @@ function loadValues(): PotokListedValue[] {
   }
 }
 
-function saveValues(values: PotokListedValue[]) {
+// Whether the store took them. Storage full or blocked: the values live in
+// this tab until the next reload.
+function saveValues(values: PotokListedValue[]): boolean {
   try {
     localStorage.setItem(VALUES_STORAGE_KEY, JSON.stringify(values));
+    return true;
   } catch {
-    // Storage full or blocked: the values live until the next reload.
+    return false;
   }
+}
+
+// --- Writes across tabs ---
+//
+// The app's tabs write to one value store. A browser keeps a copy of
+// localStorage in each tab's process and brings in the other tabs' writes a
+// moment later, so two tabs writing at once would both take the next id, and
+// the later save would leave out the row the other one added. A write
+// therefore takes its turn across the browser's tabs (a Web Lock), and the
+// turn starts once this tab's copy holds the previous turn's write: the turns
+// are counted in IndexedDB, which every tab reads alike, and in localStorage
+// after the turn's own writes, which reach the other tabs in the order they
+// were made. Without Web Locks (http:// other than localhost) writes go at
+// once, as they did before.
+
+const TURN_LOCK = 'potok-dev:store';
+const TURN_KEY = 'potok-dev:turn';
+const TURN_DB = 'potok-dev';
+// How long a turn waits for this tab's copy, e.g. after localStorage.clear().
+const TURN_WAIT_MS = 1_000;
+
+let turnDb: Promise<IDBDatabase | null> | null = null;
+// The last write this tab asked for, which its reads wait for.
+let turnsAsked: Promise<unknown> = Promise.resolve();
+
+function openTurnDb(): Promise<IDBDatabase | null> {
+  turnDb ??= new Promise((resolve) => {
+    try {
+      const request = indexedDB.open(TURN_DB, 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('turns');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return turnDb;
+}
+
+function lastTurn(db: IDBDatabase): Promise<number> {
+  return new Promise((resolve) => {
+    try {
+      const request = db.transaction('turns').objectStore('turns').get('last');
+      request.onsuccess = () => resolve(Number(request.result) || 0);
+      request.onerror = () => resolve(0);
+    } catch {
+      resolve(0);
+    }
+  });
+}
+
+function endTurn(db: IDBDatabase, turn: number): Promise<void> {
+  return new Promise((resolve) => {
+    try {
+      const transaction = db.transaction('turns', 'readwrite');
+      transaction.objectStore('turns').put(turn, 'last');
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => resolve();
+      transaction.onabort = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+const turnInCopy = () => Number(localStorage.getItem(TURN_KEY)) || 0;
+
+// Resolves once this tab's copy of localStorage holds turn `turn`.
+function caughtUp(turn: number): Promise<void> {
+  if (turnInCopy() >= turn) return Promise.resolve();
+
+  return new Promise((resolve) => {
+    const done = (late: boolean) => {
+      removeEventListener('storage', onStorage);
+      clearTimeout(timer);
+      if (late) console.warn("[potok-dev] This tab's localStorage did not catch up with the other tabs' last write (cleared by hand?): writing anyway.");
+      resolve();
+    };
+    const onStorage = () => {
+      if (turnInCopy() >= turn) done(false);
+    };
+    const timer = setTimeout(() => done(true), TURN_WAIT_MS);
+    addEventListener('storage', onStorage);
+  });
+}
+
+// Runs a write to the value store in its turn. The promise settles as soon as
+// the write is made, so that the caller hears of it before `onNewValue` does,
+// as before; the lock is held until the turn is counted.
+function storeTurn<T>(write: () => T): Promise<T> {
+  let ran = false;
+  const run = (resolve: (result: T) => void, reject: (error: unknown) => void) => {
+    ran = true;
+    try {
+      resolve(write());
+    } catch (error) {
+      reject(error);
+    }
+  };
+
+  const turn =
+    typeof navigator.locks?.request !== 'function'
+      ? new Promise<T>(run)
+      : new Promise<T>((resolve, reject) => {
+          navigator.locks
+            .request(TURN_LOCK, async () => {
+              const db = await openTurnDb();
+              const last = db ? await lastTurn(db) : 0;
+              await caughtUp(last);
+
+              run(resolve, reject);
+              const next = Math.max(last, turnInCopy()) + 1;
+              try {
+                localStorage.setItem(TURN_KEY, String(next));
+              } catch {
+                // Storage full: the next turn waits for its copy, then goes on.
+              }
+              if (db) await endTurn(db, next);
+            })
+            // A page that may not take locks writes at once.
+            .catch(() => {
+              if (!ran) run(resolve, reject);
+            });
+        });
+
+  turnsAsked = turn.catch(() => {});
+  return turn;
+}
+
+// A read of the value store waits for the writes this tab asked for before
+// it, as one page's calls keep their order in potok.
+async function afterTurns<T>(read: () => T): Promise<T> {
+  await turnsAsked;
+  return read();
 }
 
 // The entry of this page's history the app pushed (`linkGroup` with `push`).
@@ -1731,11 +1904,33 @@ function createServer(el: HTMLElement) {
   let children = loadChildren();
   loadInstances().forEach(scheduleWake);
 
-  // A tab with another `?app` writes to the same store; its values are taken
-  // in before every call, so that neither tab overwrites the other's.
+  // Other tabs write to the same store (another viewer, another `?app`), so
+  // every call starts from what it holds: what they added, changed and
+  // deleted. Once the store is full, this tab keeps its own values and takes
+  // in only the rows it does not have.
+  let valuesFit = true;
   const syncValues = () => {
+    if (valuesFit) {
+      values.splice(0, values.length, ...loadValues());
+      return;
+    }
+
     const known = new Set(values.map((row) => row.id));
     values.push(...loadValues().filter((row) => !known.has(row.id)));
+  };
+  const storeValues = () => {
+    valuesFit = saveValues(values);
+  };
+  // As the database's sequence, it never gives an id twice, also once the row
+  // that had the highest one is deleted.
+  const nextValueId = () => {
+    const id = values.reduce((max, row) => Math.max(max, row.id), Number(localStorage.getItem(LAST_VALUE_ID_KEY)) || 0) + 1;
+    try {
+      localStorage.setItem(LAST_VALUE_ID_KEY, String(id));
+    } catch {
+      // Storage full: the id is still past every row's.
+    }
+    return id;
   };
 
   // In potok the group description is the app's HTML.
@@ -2097,7 +2292,7 @@ function createServer(el: HTMLElement) {
       const now = timestamp();
       const author = devViewerProfile() ?? devProfile;
       const row: PotokListedValue = {
-        id: values.reduce((max, v) => Math.max(max, v.id), 0) + 1,
+        id: nextValueId(),
         content: 'data:',
         data,
         content_format: params.content_format,
@@ -2111,7 +2306,7 @@ function createServer(el: HTMLElement) {
         updated_at: now,
       };
       values.push(row);
-      saveValues(values);
+      storeValues();
 
       const value = valuePayload(row);
       // The server broadcasts every new value, also to the viewer who sent it.
@@ -2488,33 +2683,35 @@ function createServer(el: HTMLElement) {
     },
 
     personal(method: 'list' | 'get' | 'set' | 'delete', key?: unknown, value?: unknown) {
-      const store = loadPersonal();
-      const mine = `${devViewer}:${ownDescriptionId ?? ''}`;
-      const items = store[mine] ?? {};
+      splitOldPersonal();
+      const mine = `${PERSONAL_PREFIX}${devViewer}:${ownDescriptionId ?? ''}:`;
 
       if (method === 'list') {
-        const list = Object.keys(items)
+        const list = storedNames(mine)
           .sort()
-          .map((name) => ({ key: name, value: items[name].value, updated_at: items[name].updated_at }));
+          .flatMap((name) => {
+            const item = readPersonal(mine + name);
+            return item ? [{ key: name, value: item.value, updated_at: item.updated_at }] : [];
+          });
         return { ok: true as const, items: list };
       }
 
       if (typeof key !== 'string' || !PERSONAL_KEY.test(key)) return { ok: false as const, error: 'invalid_key' as const };
-      if (method === 'get') return { ok: true as const, value: items[key]?.value ?? null };
+      if (method === 'get') return { ok: true as const, value: readPersonal(mine + key)?.value ?? null };
 
       if (method === 'delete') {
-        delete items[key];
-      } else {
-        const json = JSON.stringify(value ?? null);
-        if (new TextEncoder().encode(json).length > PERSONAL_MAX_BYTES) return { ok: false as const, error: 'too_big' as const };
-        if (!(key in items) && Object.keys(items).length >= PERSONAL_MAX_KEYS) {
-          return { ok: false as const, error: 'too_many_keys' as const };
-        }
-        items[key] = { value: JSON.parse(json), updated_at: new Date().toISOString() };
+        localStorage.removeItem(mine + key);
+        return { ok: true as const };
       }
 
-      store[mine] = items;
-      localStorage.setItem(PERSONAL_STORAGE_KEY, JSON.stringify(store));
+      const json = JSON.stringify(value ?? null);
+      if (new TextEncoder().encode(json).length > PERSONAL_MAX_BYTES) return { ok: false as const, error: 'too_big' as const };
+      if (localStorage.getItem(mine + key) === null && storedNames(mine).length >= PERSONAL_MAX_KEYS) {
+        return { ok: false as const, error: 'too_many_keys' as const };
+      }
+
+      const item: PersonalItem = { value: JSON.parse(json), updated_at: new Date().toISOString() };
+      localStorage.setItem(mine + key, JSON.stringify(item));
       return { ok: true as const };
     },
 
@@ -3117,7 +3314,7 @@ function createServer(el: HTMLElement) {
       const now = timestamp();
       const key = config?.data.secret?.score?.[collection] ?? {};
       const row = {
-        id: values.reduce((max, v) => Math.max(max, v.id), 0) + 1,
+        id: nextValueId(),
         content: 'data:',
         data: decoded,
         content_format: 'markdown' as PotokContentFormat,
@@ -3136,7 +3333,7 @@ function createServer(el: HTMLElement) {
       };
 
       values.push(row as unknown as PotokListedValue);
-      saveValues(values);
+      storeValues();
       this.claimFiles(rule, decoded, row.id);
 
       const value = this.present(row as PotokCollectionValue, rule, key);
@@ -3219,7 +3416,7 @@ function createServer(el: HTMLElement) {
         updated_at: timestamp(),
         managed: rule.score && rule.under ? scoreAnswers(at(decoded, rule.under), key, row.managed) : row.managed,
       });
-      saveValues(values);
+      storeValues();
       this.claimFiles(rule, decoded, row.id);
 
       const value = this.present(row, rule, key);
@@ -3237,7 +3434,7 @@ function createServer(el: HTMLElement) {
       if (index < 0) return { ok: false, error: 'not_found' };
 
       const [row] = values.splice(index, 1) as unknown as PotokCollectionValue[];
-      saveValues(values);
+      storeValues();
       setTimeout(() => deliverChange({ event: 'deleted', collection: row.collection, id }));
       return { ok: true, id };
     },
@@ -3251,7 +3448,7 @@ function createServer(el: HTMLElement) {
         (row) => !((row as unknown as PotokCollectionValue).collection === collection && ownValue(row)),
       );
       values.splice(0, values.length, ...left);
-      saveValues(values);
+      storeValues();
       setTimeout(() => deliverChange({ event: 'cleared', collection }));
       return { ok: true, count: before - left.length };
     },
@@ -3314,7 +3511,7 @@ function createServer(el: HTMLElement) {
 
       const regraded = scoreAnswers(at(row.data, rule.under), key, managed);
       row.managed = regraded;
-      saveValues(values);
+      storeValues();
 
       const value = this.present(row, rule, key);
       setTimeout(() => deliverChange({ event: 'updated', collection: row.collection, value }));
@@ -3514,6 +3711,8 @@ function createServer(el: HTMLElement) {
   };
 }
 
+// The calls that write to the value store take turns across tabs, and the
+// ones that read it wait for this tab's writes: see "Writes across tabs".
 function createSdk(server: DevServer): PotokSdk {
   return {
     insertValue: (async (
@@ -3521,15 +3720,18 @@ function createSdk(server: DevServer): PotokSdk {
       options: { contentFormat?: PotokContentFormat; collection?: string } = {},
     ) => {
       const encoded = typeof data === 'string' ? data : JSON.stringify(data ?? {});
-      if (options.collection) return server.insertCollectionValue(options.collection, encoded);
+      const collection = options.collection;
+      if (collection) return storeTurn(() => server.insertCollectionValue(collection, encoded));
 
-      return server.insertValue({ data: encoded, content_format: options.contentFormat || 'markdown' });
+      return storeTurn(() => server.insertValue({ data: encoded, content_format: options.contentFormat || 'markdown' }));
     }) as PotokSdk['insertValue'],
 
     listValues: (async (options: PotokListOptions | PotokCollectionListOptions = {}) =>
-      'collection' in options && options.collection
-        ? server.listCollection(options as PotokCollectionListOptions)
-        : server.listValues(options as PotokListOptions)) as PotokSdk['listValues'],
+      afterTurns(() =>
+        'collection' in options && options.collection
+          ? server.listCollection(options as PotokCollectionListOptions)
+          : server.listValues(options as PotokListOptions),
+      )) as PotokSdk['listValues'],
 
     async getConfig() {
       return server.getConfig();
@@ -3540,30 +3742,32 @@ function createSdk(server: DevServer): PotokSdk {
     },
 
     updateValue: (async (id: number, data: unknown, options: { revision?: number } = {}) =>
-      server.updateCollectionValue(
-        id,
-        typeof data === 'string' ? data : JSON.stringify(data ?? {}),
-        options.revision ?? null,
+      storeTurn(() =>
+        server.updateCollectionValue(
+          id,
+          typeof data === 'string' ? data : JSON.stringify(data ?? {}),
+          options.revision ?? null,
+        ),
       )) as PotokSdk['updateValue'],
 
     async deleteValue(id) {
-      return server.deleteCollectionValue(id);
+      return storeTurn(() => server.deleteCollectionValue(id));
     },
 
     async deleteValues(collection) {
-      return server.deleteCollection(collection);
+      return storeTurn(() => server.deleteCollection(collection));
     },
 
     async summarizeValues(collection, options = {}) {
-      return server.summarizeCollection(collection, options);
+      return afterTurns(() => server.summarizeCollection(collection, options));
     },
 
     async aggregateValues(options = {}) {
-      return server.aggregateValues(options);
+      return afterTurns(() => server.aggregateValues(options));
     },
 
     async gradeValue(id, items) {
-      return server.gradeCollectionValue(id, items);
+      return storeTurn(() => server.gradeCollectionValue(id, items));
     },
 
     async listRoles() {
