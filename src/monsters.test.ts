@@ -56,7 +56,7 @@ describe('monsters', () => {
     expect(hurt(monsters, 0, bat.max - 1, 9)).toBeNull();
     expect(bat.awake).toBe(true);
     expect(hurt(monsters, 0, 5, 7)).toEqual({ e: 'k', m: 0, by: 7 });
-    expect(monsters.has(0)).toBe(false);
+    expect(bat.hp).toBe(0);
     expect(hurt(monsters, 0, 5, 7)).toBeNull();
   });
 

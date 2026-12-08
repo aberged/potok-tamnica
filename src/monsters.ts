@@ -138,9 +138,9 @@ export function hurt(monsters: Map<number, Monster>, id: number, damage: number,
   if (!monster.awake) wake(monsters, monster);
   if (monster.target === null) monster.target = by;
   monster.hp = Math.max(0, monster.hp - Math.max(0, damage));
-  if (monster.hp > 0) return null;
-  monsters.delete(id);
-  return { e: 'k', m: id, by };
+  // A fallen monster stays in the map, with no life, for whoever handles the
+  // fall (its loot and experience need its kind and where it was).
+  return monster.hp > 0 ? null : { e: 'k', m: id, by };
 }
 
 const ACCELERATION = 900;

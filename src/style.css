@@ -1,0 +1,74 @@
+@import "tailwindcss";
+
+/* The dev mock is not in the build, but Tailwind would take its words for
+   classes and add them to the build's CSS. */
+@source not "./potok-dev.ts";
+/* The API's types, whose words in comments would become classes. */
+@source not "./potok.ts";
+
+/*! daisyUI | MIT License | https://daisyui.com */
+/* daisyUI components with the `d-` prefix, without themes: the colors come
+   from the potok page's theme (the frame follows its data-theme), and
+   src/dev-theme.css stands in for it in dev. Without the prefix the page's
+   own daisyUI rules would reach the app's elements. */
+@plugin "daisyui" {
+  themes: false;
+  prefix: "d-";
+}
+
+/* The frame loads the page's CSS, which paints the body. The bar sits on
+   the background of the group page, like a description in text does. */
+html,
+body {
+  background: transparent;
+}
+
+/* The game fills the frame, which Potok sizes to what is left of the screen.
+   Potok wraps the app in #group-panel-description, which has no height of
+   its own, so the frame's viewport says how tall the game is. */
+.tm-game {
+  height: 100vh;
+  height: 100dvh;
+}
+
+body {
+  margin: 0;
+  overflow: hidden;
+}
+
+/* Fingers play anywhere on the stage: no scrolling, zooming or text picking there. */
+.tm-stage {
+  background: #0b0910;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* In full screen the container is the whole screen and needs its own
+   background, as the page's no longer shows through. */
+.tm-game:fullscreen {
+  background: var(--color-base-100, #fff);
+}
+
+/* Toasts come up softly. */
+.tm-toast {
+  animation: tm-rise 220ms ease-out;
+}
+
+@keyframes tm-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tm-toast {
+    animation: none;
+  }
+}
