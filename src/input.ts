@@ -30,9 +30,9 @@ export type Button = 'attack' | 'skill' | 'potion' | 'act';
 export class Controls {
   /** A finger's joystick, in CSS px over the stage, for drawing it. */
   stick: Stick | null = null;
-  /** The last input came from a finger: aim for the player, show the buttons. */
-  touch = false;
-  /** Called on the first key, click or touch. */
+  /** Fingers play: aim for the player, show the buttons. A phone starts so, then the last input decides. */
+  touch = matchMedia('(pointer: coarse)').matches;
+  /** Called on a key or a touch: not on a mouse click, which only gives a framed page the keys. */
   onInput: () => void = () => {};
   /** E was pressed (not held): open what is near (the smith, the statue). */
   onAct: () => void = () => {};
@@ -107,8 +107,9 @@ export class Controls {
   private down(event: PointerEvent) {
     // Buttons and cards over the game are for tapping, not playing.
     if (event.target instanceof Element && event.target.closest('button, a, input, select, [data-no-steer]')) return;
-    this.onInput();
 
+    // A click is how a framed page gets the keys, so only a key ends the
+    // hint for the mouse: it is the keys the hint teaches.
     if (event.pointerType === 'mouse') {
       this.touch = false;
       this.mouse = { x: event.clientX, y: event.clientY };
@@ -119,6 +120,7 @@ export class Controls {
     }
 
     this.touch = true;
+    this.onInput();
     if (this.finger !== null) return;
     this.finger = event.pointerId;
     const box = this.stage.getBoundingClientRect();
