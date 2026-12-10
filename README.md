@@ -2,7 +2,7 @@
 
 <p align="center"><img src="logo/logo.svg" alt="Tamnica" width="560"></p>
 
-Tamnica za družinu: kooperativna akciona igra na **uživo sobi** Potok aplikacije. Članovi grupe koji su tu zajedno silaze sprat po sprat, a junak pamti nivo, opremu i zlato i kad se igra zatvori. Napravljena je po šablonu [potok-vite](https://github.com/aberged/potok-vite/tree/align-alt-descriptions): Vite, TypeScript, Tailwind, daisyUI sa prefiksom `d-` i lit-html. Sve je nacrtano kodom na canvasu, bez slika.
+Tamnica za družinu: kooperativna akciona igra na **uživo sobi** Potok aplikacije. Članovi grupe koji su tu zajedno silaze sprat po sprat, a junak pamti nivo, opremu i zlato i kad se igra zatvori. Napravljena je po šablonu [potok-vite](https://github.com/aberged/potok-vite): Vite, TypeScript, Tailwind, daisyUI sa prefiksom `d-` i lit-html. Sve je nacrtano kodom na canvasu, bez slika.
 
 - **Logor** je početna mapa. Tu se vide svi koji su tu, a kod **kovača** se za zlato kupuju napici i pojačava oprema. Kad svi živi stanu na **portal**, odbrojavanje traje tri sekunde i družina silazi zajedno.
 - **Spratovi** se prave iz semena: sobe, hodnici, čudovišta i stepenice na dole. Družina ide dalje kad svi koji stoje stanu na stepenice. Na svakom petom spratu je **čuvar sprata**, a stepenice se otvaraju tek kad padne. Posle čuvara junak dobija novi polazak, pa sledeći silazak može da počne odatle.
